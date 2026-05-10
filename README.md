@@ -2,7 +2,7 @@
 
 > A founder's open-source teardown of a production Stripe integration: Payment Intents + Stripe Elements + signed webhooks + Firestore credit ledger. The architecture, the four mistakes I made in production, and the patterns I'd share with another founder shipping their first integration.
 
-This repo extracts and documents the Stripe integration I built and shipped in [PosePrompter](https://github.com/melmarion/PosePrompter) — a credits-based AI image-generation product on React + Firebase. The integration is real, in production, and processes real revenue. This teardown exists so the next founder integrating Stripe doesn't have to re-discover what cost me a weekend each.
+This repo extracts and documents the Stripe integration I built and shipped in [PosePrompter](https://github.com/moranetz/PosePrompter) — a credits-based AI image-generation product on React + Firebase. The integration is real, in production, and processes real revenue. This teardown exists so the next founder integrating Stripe doesn't have to re-discover what cost me a weekend each.
 
 ## What's inside
 
@@ -259,8 +259,8 @@ I'm preparing to interview for an Account Executive role at Stripe (Funded Start
 
 If you're a founder integrating Stripe right now and stuck on any of these: my DMs are open.
 
-→ [LinkedIn](https://linkedin.com/in/melmarion)
-→ [Twitter/X](https://twitter.com/melmarion) *(if applicable)*
+→ [LinkedIn](https://linkedin.com/in/marionmoranetz)
+→ [Twitter/X](https://twitter.com/moranetz) *(if applicable)*
 
 ## License
 
@@ -274,5 +274,5 @@ If this saved you a weekend:
 
 ```
 Moranetz, M. (2026). PosePrompter Stripe Teardown: A Founder's Production Integration Notes.
-https://github.com/melmarion/poseprompter-stripe-teardown
+https://github.com/moranetz/poseprompter-stripe-teardown
 ```
