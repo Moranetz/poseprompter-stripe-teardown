@@ -141,9 +141,10 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
         // ─── Mistake #3 fix: payment-intent-ID-as-document-ID lock ──────────
         //
         // The transaction document ID == the Stripe payment intent ID.
-        // Concurrent webhook deliveries for the same intent will both try
-        // to write the same document; merge: false makes the second write
-        // FAIL atomically. Idempotency enforced at the database, not in code.
+        // Concurrent webhook deliveries for the same intent both read that
+        // document inside a transaction. Firestore lets one commit first; the
+        // other waits or is retried, then reads status 'completed' and stops.
+        // The read of the lock document is what makes this safe.
         //
         try {
           await db.runTransaction(async (transaction) => {
@@ -174,8 +175,10 @@ app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async
               });
             }
 
-            // Write the lock document. merge: false ensures the operation
-            // FAILS if the document already exists (concurrent delivery).
+            // Write the lock document. Note: set() with merge: false overwrites
+            // an existing document; it does not fail. The guard is the
+            // transactional read above. transaction.create(transactionRef, {...})
+            // would add a second guard, since create() fails if the document exists.
             transaction.set(transactionRef, {
               userId,
               paymentIntentId: paymentIntent.id,
