@@ -1,0 +1,15 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      # The excerpts are not a runnable app; this keeps the JavaScript ones parseable as they are edited.
+      - run: for f in src/*.js; do node --check "$f" && echo "ok $f"; done
