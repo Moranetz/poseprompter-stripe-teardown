@@ -101,7 +101,7 @@ Stripe processes the payment
                 │      │
                 │      └──► transaction.set(transactions/{paymentIntent.id},
                 │              { status: 'completed', ... },
-                │              { merge: false })  // fails if doc exists → idempotency
+                │              { merge: false })  // overwrites; the read above is the guard
                 │
                 └──► Return 200 to Stripe (Stripe stops retrying)
 
@@ -146,7 +146,7 @@ if (expectsLive !== isLiveKey) {
 
 Stripe retries webhooks on any non-2xx response, on network timeouts, and sometimes on success if it didn't see your 200 in time. My first webhook handler granted credits inside a Firestore transaction but used `db.collection('transactions').add({...})` for the audit log — auto-generated ID, no uniqueness constraint. Two concurrent webhook deliveries each ran the transaction, each granted credits, each logged a transaction. The user got their credits 7 times before I noticed.
 
-**The fix** ([server.js:750–810](src/server-snippets.js)): use the payment intent ID as the transaction document's ID, and set with `{ merge: false }` so the second concurrent write fails:
+**The fix** ([server.js:750–810](src/server-snippets.js)): use the payment intent ID as the transaction document's ID and read it inside the transaction before granting anything. If two deliveries race, Firestore lets one transaction commit first; the other waits for it or is retried, then reads `status: 'completed'` and stops:
 
 ```js
 await db.runTransaction(async (transaction) => {
@@ -164,7 +164,7 @@ await db.runTransaction(async (transaction) => {
   // ... compute newBalance ...
   transaction.update(userRef, { gems: newBalance });
 
-  // Write the lock document. merge: false ensures it FAILS if doc already exists.
+  // Write the lock document. set() overwrites; the transactional read above is the guard.
   transaction.set(transactionRef, {
     paymentIntentId: paymentIntent.id,
     status: 'completed',
@@ -173,7 +173,7 @@ await db.runTransaction(async (transaction) => {
 });
 ```
 
-The pattern is: **the document ID IS the idempotency key**. Don't trust your application code to detect duplicates — let Firestore enforce uniqueness atomically.
+The pattern is: **the document ID is the idempotency key, and the transaction reads it before it writes**. I had the mechanism wrong in an earlier version of this teardown. `set()` with `{ merge: false }` does not fail when the document exists, it overwrites it, so the thing that actually stops the second grant is the transactional read. Want the database itself to refuse a duplicate? Use `transaction.create(transactionRef, {...})`. It fails when the document already exists.
 
 ### 2. Race between client confirmation and server fulfillment (cost: 3 angry support emails)
 
@@ -255,12 +255,11 @@ If I were starting today, in order of leverage:
 
 ## How this maps to the founder I want to be selling to
 
-I'm preparing to interview for an Account Executive role at Stripe (Funded Startups, Chicago). The reason I'm publishing this teardown is that almost every prospect a Funded AE talks to is a founder about to live the same four mistakes. Knowing the mistakes from inside the integration is different from knowing them from a deck. The deck never makes you feel stupid at 2am.
+I'm preparing to interview for an Account Executive role at Stripe (Funded Startups). The reason I'm publishing this teardown is that almost every prospect a Funded AE talks to is a founder about to live the same four mistakes. Knowing the mistakes from inside the integration is different from knowing them from a deck. The deck never makes you feel stupid at 2am.
 
 If you're a founder integrating Stripe right now and stuck on any of these: my DMs are open.
 
 → [LinkedIn](https://linkedin.com/in/marionmoranetz)
-→ [Twitter/X](https://twitter.com/moranetz) *(if applicable)*
 
 ## License
 
