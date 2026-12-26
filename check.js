@@ -1,0 +1,94 @@
+#!/usr/bin/env node
+// Looks for payment mistakes in a JavaScript or TypeScript project. Reads files only, and never prints a key.
+// Usage: node check.js path/to/your/project
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path");
+
+const KEYS = [
+  ["Stripe live key", /\b[sr]k_live_[A-Za-z0-9]{20,}/], ["Stripe webhook secret", /\bwhsec_[A-Za-z0-9+/]{24,}/],
+  ["GitHub token", /\bgh[pousr]_[A-Za-z0-9]{36}/], ["Anthropic key", /\bsk-ant-[\w-]{20,}/],
+  ["OpenAI key", /(?<![\w-])sk-(?!ant-)(?=[\w-]*\d)(?=[\w-]*[A-Z])[\w-]{32,}/], ["AWS key", /\bAKIA[0-9A-Z]{16}/],
+];
+const ROUTE = /\b(?:app|router)\.(?:post|put|patch|delete)\(\s*['"`]([^'"`]+)['"`]/;
+const MONEY = /refund|credit|reward|payment|checkout|billing|subscri|payout|balance/i;
+const GIVES = /refund|reward|grant|bonus|add-?credit/i;
+const SIGNED_IN = /authenticat|requireAuth|requireUser|isAuth|withAuth|authMiddleware|verifyIdToken|getUser\(|getServerSession|currentUser|\bauth\(\)|getSession\(/i;
+const PAID = /['"`](?:payment_intent\.succeeded|checkout\.session\.completed|invoice\.paid|invoice\.payment_succeeded)['"`]/;
+const uncomment = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|\s)\/\/.*$/gm, "$1");
+
+function checkFile(name, source) {
+  const code = uncomment(source), lines = code.split("\n"), found = [];
+  const add = (i, rule, text) => found.push({ file: name, line: i + 1, rule, text });
+  const lineOf = (rx, from = 0) => lines.findIndex((l, i) => i >= from && rx.test(l));
+
+  const paid = lineOf(PAID), verify = lineOf(/constructEvent(?:Async)?\(/);
+  if (paid >= 0 && verify < 0 && /req(?:uest)?\b/.test(code)) add(paid, 1, "Acts on a \"paid\" message without checking that Stripe sent it");
+  if (verify >= 0) lines.slice(verify, verify + 20).forEach((l, i) => {
+    if (/JSON\.parse\((?:req|request|raw|body|payload)/.test(l)) add(verify + i, 1, "Can accept a message with no signature. Make sure that can never happen on your live server");
+  });
+  const json = lineOf(/app\.use\(\s*(?:express|bodyParser)\.json\(\s*\)\s*\)/), raw = lineOf(/webhook.*(?:express|bodyParser)\.raw\(/i);
+  if (json >= 0 && raw > json) add(json, 1, "Reads every request as JSON before the Stripe route, so real messages fail the signature check");
+
+  lines.forEach((l, i) => {
+    if (/idempotency_?key/i.test(l) && /Date\.now|Math\.random|randomUUID|uuid|nanoid/i.test(l)) add(i, 3, "The repeat-protection key changes every time, so a double-click can start two payments");
+    if (/\b(?:unit_amount|amount)\s*:\s*(?:Number\(|parseInt\()?(?:req\.|request\.)?body\./.test(l)) add(i, 5, "The buyer's browser sets the price");
+  });
+
+  const starts = lines.map((l, i) => [i, l.match(ROUTE)?.[1]]).filter(([, p]) => p);
+  const next = name.match(/(?:^|\/)(?:app|pages)\/(api\/.+?)(?:\/route)?\.[jt]sx?$/);
+  if (next && /POST|PUT|PATCH|DELETE|handler/.test(code)) starts.push([Math.max(0, lineOf(/POST|PUT|PATCH|DELETE|handler/)), "/" + next[1]]);
+  starts.forEach(([i, route], k) => {
+    const body = lines.slice(i, next ? undefined : Math.min(starts[k + 1]?.[0] ?? lines.length, i + 150)).join("\n");
+    if (!MONEY.test(route) || /webhook/i.test(route) || /constructEvent/.test(body)) return;
+    if (!SIGNED_IN.test(next ? code : body)) add(i, 5, `${route}: no sign-in check found`);
+    else if (GIVES.test(route)) add(i, 5, `${route}: signed-in users can call this. Can they give themselves money or credits?`);
+  });
+  return found;
+}
+
+function checkHistory(dir) {
+  const git = (...a) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8", maxBuffer: 2 ** 30 });
+  if (git("rev-parse", "--git-dir").status) return { skipped: "There's no Git history here, so I couldn't look for old keys" };
+  if (git("rev-parse", "--is-shallow-repository").stdout.trim() === "true") return { skipped: "This copy only has recent history. Run git fetch --unshallow, then try again" };
+  const log = git("log", "--all", "-p", "--no-color", "--format=commit %h", "--", ":(top)", ":(top,exclude,glob)**/*-lock.*", ":(top,exclude,glob)**/*.lock");
+  if (log.status) return { skipped: "Git couldn't read the history, so I couldn't look for old keys" };
+  let commit = "", file = ""; const seen = new Map();
+  for (const l of log.stdout.split("\n")) {
+    if (l.startsWith("commit ")) commit = l.slice(7);
+    else if (l.startsWith("+++ ")) file = l.slice(6);
+    else if (l[0] === "+") for (const [name, rx] of KEYS) {
+      const m = l.match(rx);
+      if (m && !/x{6,}|your[-_]|example|\.\.\.|not_a_real/i.test(m[0])) seen.set(`${name} in ${file}`, commit);
+    }
+  }
+  return { keys: [...seen].map(([what, c]) => `${what}, commit ${c}`) };
+}
+
+function listFiles(dir) {
+  const out = [], skip = /^(node_modules|\.git|dist|build|\.next|coverage|vendor|DerivedData)$/;
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      if (skip.test(e.name)) continue;
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && /\.[cm]?[jt]sx?$/.test(e.name) && !/\.(test|spec|min|d)\./.test(e.name)) out.push(p);
+    }
+  })(dir);
+  return out;
+}
+
+function main(dir) {
+  const files = listFiles(dir), found = files.flatMap((f) => checkFile(path.relative(dir, f), fs.readFileSync(f, "utf8")));
+  const history = checkHistory(dir);
+  for (const k of history.keys ?? []) console.log(`FIX    ${k}: cancel this key today. Deleting the file doesn't remove it.`);
+  for (const f of found) console.log(`LOOK   ${f.file}:${f.line}  ${f.text} (see ${f.rule === 5 ? "\"Who can call it\"" : `mistake ${f.rule}`})`);
+  if (history.skipped) console.log(`SKIP   ${history.skipped}`);
+  const n = found.length + (history.keys?.length ?? 0);
+  console.log(`\n${files.length} files read, ${n} thing${n === 1 ? "" : "s"} to look at.${n ? "" : " That doesn't prove your payments are safe. It means these checks found nothing."}`);
+  return n || history.skipped ? 1 : 0;
+}
+module.exports = { checkFile, checkHistory };
+if (require.main === module) {
+  if (!process.argv[2]) { console.error("Usage: node check.js path/to/your/project"); process.exit(2); }
+  process.exit(main(path.resolve(process.argv[2])));
+}

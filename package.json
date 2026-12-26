@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "scripts": { "test": "node --test" },
+  "devDependencies": { "stripe": "^14.25.0" }
+}
