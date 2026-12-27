@@ -67,4 +67,6 @@ An earlier version of this guide, called PosePrompter Stripe Teardown, said its 
 
 Chris Raroque's [vibe-security-skill](https://github.com/raroque/vibe-security-skill) covers security beyond payments.
 
+If nobody has paid you yet, [how nine software companies sell](https://github.com/Moranetz/gtm-teardowns) may help you work out who to approach. If you're raising, [this page](https://moranetz.github.io/who-to-email-first/) suggests five funds to email.
+
 MIT license. See [LICENSE](LICENSE).
