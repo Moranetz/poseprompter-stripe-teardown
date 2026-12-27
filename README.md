@@ -54,7 +54,7 @@ If you've downloaded this repository, `node check.js path/to/your/project` does 
 
 It reads JavaScript and TypeScript, mainly Express and Next.js. If your payment code is in Python, Ruby, PHP or another language, it tells you which files it couldn't check. It lists lines worth looking at and searches your Git history for leaked keys without printing them. It doesn't change anything or send anything anywhere.
 
-It can't see everything. It won't notice the ten-at-once problem, for example. It only asks you to look at routes that give out credits. If it finds nothing, you still need to try the attacks above.
+It can't see everything. It won't notice the ten-at-once problem, for example, and it reads one file at a time, so it can miss a route that hands its work to another file. It only asks you to look at routes that give out credits. If it finds nothing, you still need to try the attacks above.
 
 ## If I were starting over
 

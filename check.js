@@ -14,6 +14,8 @@ const MONEY = /refund|credit|reward|payment|checkout|billing|subscri|payout|bala
 const GIVES = /refund|reward|grant|bonus|add-?credit/i;
 const SIGNED_IN = /authenticat|requireAuth|requireUser|isAuth|withAuth|authMiddleware|verifyIdToken|getUser\(|getServerSession|currentUser|\bauth\(\)|getSession\(/i;
 const PAID = /['"`](?:payment_intent\.succeeded|checkout\.session\.completed|invoice\.paid|invoice\.payment_succeeded)['"`]/;
+const VERIFIES = /constructEvent|events\.retrieve\(|verif\w*(?:stripe|webhook|signature)|(?:stripe|webhook|signature)\w*verif/i;
+const READS_BODY = /\b(?:req|request)\b[\w\s!?)]*\.\s*(?:body|rawBody|json\(|text\()/;
 const ADDS = /\bincrement\s*[:(]|\+=\s*\w*(?:credit|amount|token)|\b\w*(?:credit|balance|token)s?\s*[:=][^=>\n]*\w\s*\+\s*\w|\badd\w*(?:Credit|Token|Balance)s?\(/i;
 const WRITES = /\.(?:update|updateOne|updateMany|set|insert|insertOne|upsert)\(|\bUPDATE\s+\w+\s+SET\b/;
 const ONCE = /transaction|on\s*conflict|onConflict|already|processed|duplicate|fulfilled|P2002|23505|event\.id\b|unique/i;
@@ -24,13 +26,26 @@ function checkFile(name, source) {
   const add = (i, rule, text) => found.push({ file: name, line: i + 1, rule, text });
   const lineOf = (rx, from = 0) => lines.findIndex((l, i) => i >= from && rx.test(l));
 
+  // Where Stripe's messages arrive: a route, a Firebase function, or a Next.js file with a webhook path.
+  const stripes = (p) => /stripe/i.test(p) && /hook/i.test(p) || (/webhooks?\/?$/i.test(p) && /stripe/i.test(code));
+  const file = name.replace(/(?:\/route)?\.[cm]?[jt]sx?$/, "");
+  let hook = lines.findIndex((l) => {
+    const p = l.match(/\.(?:post|all)\(\s*['"`]([^'"`]+)['"`]/)?.[1] ?? l.match(/(\w*webhook\w*)\s*=.*\bonRequest\b/i)?.[1];
+    if (/\b\w*webhooks?\w*\.post\(/i.test(l) && /stripe/i.test(code)) return true;
+    return p && (stripes(p) || (/webhook/i.test(p) && /onRequest/.test(l) && /stripe/i.test(code)));
+  });
+  if (hook < 0 && /(?:^|\/)(?:app|pages)\/api\//.test(name) && stripes(file)) hook = Math.max(0, lineOf(/POST|handler/));
+
   const paid = lineOf(PAID), verify = lineOf(/constructEvent(?:Async)?\(/);
-  if (paid >= 0 && verify < 0 && /req(?:uest)?\b/.test(code)) add(paid, 1, "Acts on a \"paid\" message without checking that Stripe sent it");
+  if (VERIFIES.test(code)) hook = -1;
+  if (hook >= 0 && READS_BODY.test(code)) add(hook, 1, "Takes messages from Stripe without checking that Stripe sent them");
+  // Other billing companies send "invoice.paid" too, so that name alone needs Stripe in the file.
+  else if (paid >= 0 && (/stripe/i.test(code) || !/invoice/.test(lines[paid])) && !VERIFIES.test(code) && /req(?:uest)?\b/.test(code)) add(paid, 1, "Acts on a \"paid\" message without checking that Stripe sent it");
   if (verify >= 0) lines.slice(verify, verify + 20).forEach((l, i) => {
     if (/JSON\.parse\((?:req|request|raw|body|payload)/.test(l)) add(verify + i, 1, "Can accept a message with no signature. Make sure that can never happen on your live server");
   });
   const adds = lineOf(ADDS);
-  if (paid >= 0 && adds >= 0 && !ONCE.test(code)) add(adds, 3, "Adds credits, and nothing here seems to record the payment. If Stripe repeats the message, they may be added again");
+  if ((paid >= 0 || hook >= 0) && adds >= 0 && !ONCE.test(code)) add(adds, 3, "Adds credits, and nothing here seems to record the payment. If Stripe repeats the message, they may be added again");
   const looked = lineOf(/checkout\.sessions\.retrieve\(/), gives = looked < 0 ? -1 : lines.findIndex((l, i) => i >= looked && (WRITES.test(l) || ADDS.test(l)));
   if (gives >= 0 && verify < 0 && !ONCE.test(code)) add(gives, 3, "Hands over the purchase when the buyer comes back from paying. A refresh may give it twice, and a buyer who closes the tab may get nothing");
   const json = lineOf(/app\.use\(\s*(?:express|bodyParser)\.json\(\s*\)\s*\)/), raw = lineOf(/webhook.*(?:express|bodyParser)\.raw\(/i);

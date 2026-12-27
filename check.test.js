@@ -77,3 +77,22 @@ test("a folder that isn't there gets a plain answer", () => {
   assert.equal(run.status, 2);
   assert.match(run.stderr, /no folder at/);
 });
+test("a Stripe route that trusts what it's sent is caught, whatever the message is called", () => {
+  const top = `const stripe = require("stripe")(key);\n`;
+  const unsafe = [
+    [`${top}app.post("/webhook", express.json(), (req, res) => { plan(req.body.data.object); });`],
+    [`${top}app.post("/hooks/stripe", (req, res) => { if (req.body.type === "charge.succeeded") plan(); });`],
+    [`${top}exports.stripeWebhook = onRequest(async (req, res) => { plan(req.body.data.object); });`],
+    [`${top}webhooks.post("/", (req, res) => { plan(req.body); });`],
+    [`${top}hono.post("/webhook", async (c) => { plan(await c.req.json()); });`],
+    [`import Stripe from "stripe";\nexport async function POST(req) { plan(await req.json()); }`, "app/api/stripe/webhook/route.ts"],
+  ];
+  for (const [code, name] of unsafe) assert.deepEqual(rules(code, name), [1], code);
+});
+test("verified routes and other companies' messages are left alone", () => {
+  const top = `const stripe = require("stripe")(key);\n`;
+  assert.deepEqual(rules(`${top}app.post("/webhook", verifyStripeSignature, (req, res) => { plan(req.body); });`), []);
+  assert.deepEqual(rules(`${top}app.post("/webhook", async (req, res) => { plan(await stripe.events.retrieve(req.body.id)); });`), []);
+  assert.deepEqual(rules(`${top}app.post("/webhook/github", (req, res) => { build(req.body.ref); });`), []);
+  assert.deepEqual(rules(`app.post("/webhooks/wave", (req, res) => { if (req.body.type === "invoice.paid") plan(); });`), []);
+});
