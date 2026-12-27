@@ -34,3 +34,22 @@ test("money routes need a sign-in check", () => {
 test("comments are ignored", () => {
   assert.deepEqual(rules(`// create({ unit_amount: req.body.amount })\n/* idempotencyKey = Date.now() */`), []);
 });
+test("adding credits without recording the payment is caught", () => {
+  const hook = (body) => `const e = stripe.webhooks.constructEvent(req.body, sig, secret);\nif (e.type === "checkout.session.completed") {\n${body}\n}`;
+  assert.deepEqual(rules(hook("await user.update({ credits: { increment: 50 } });")), [3]);
+  assert.deepEqual(rules(hook("user.credits = user.credits + 50;")), [3]);
+  assert.deepEqual(rules(hook("await prisma.$transaction([payment.create({ id }), user.update({ credits: { increment: 50 } })]);")), []);
+  assert.deepEqual(rules(hook("await sendReceipt(e);")), []);
+});
+test("a thank-you page that hands over the purchase is caught", () => {
+  const page = (body) => `const s = await stripe.checkout.sessions.retrieve(id);\n${body}`;
+  assert.deepEqual(rules(page("await db.user.update({ plan: 'pro' });"), "app/success/page.tsx"), [3]);
+  assert.deepEqual(rules(page("return show(s.customer_email);"), "app/success/page.tsx"), []);
+});
+test("a project with nothing to read doesn't pass", () => {
+  const dir = require("node:fs").mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "empty-"));
+  const run = require("node:child_process").spawnSync(process.execPath, [__dirname + "/check.js", dir], { encoding: "utf8" });
+  require("node:fs").rmdirSync(dir);
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /haven't checked/);
+});

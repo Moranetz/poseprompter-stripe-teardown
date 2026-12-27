@@ -14,6 +14,9 @@ const MONEY = /refund|credit|reward|payment|checkout|billing|subscri|payout|bala
 const GIVES = /refund|reward|grant|bonus|add-?credit/i;
 const SIGNED_IN = /authenticat|requireAuth|requireUser|isAuth|withAuth|authMiddleware|verifyIdToken|getUser\(|getServerSession|currentUser|\bauth\(\)|getSession\(/i;
 const PAID = /['"`](?:payment_intent\.succeeded|checkout\.session\.completed|invoice\.paid|invoice\.payment_succeeded)['"`]/;
+const ADDS = /\bincrement\s*[:(]|\+=\s*\w*(?:credit|amount|token)|\b\w*(?:credit|balance|token)s?\s*[:=][^=>\n]*\w\s*\+\s*\w|\badd\w*(?:Credit|Token|Balance)s?\(/i;
+const WRITES = /\.(?:update|updateOne|updateMany|set|insert|insertOne|upsert)\(|\bUPDATE\s+\w+\s+SET\b/;
+const ONCE = /transaction|on\s*conflict|onConflict|already|processed|duplicate|fulfilled|P2002|23505|event\.id\b|unique/i;
 const uncomment = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|\s)\/\/.*$/gm, "$1");
 
 function checkFile(name, source) {
@@ -26,6 +29,10 @@ function checkFile(name, source) {
   if (verify >= 0) lines.slice(verify, verify + 20).forEach((l, i) => {
     if (/JSON\.parse\((?:req|request|raw|body|payload)/.test(l)) add(verify + i, 1, "Can accept a message with no signature. Make sure that can never happen on your live server");
   });
+  const adds = lineOf(ADDS);
+  if (paid >= 0 && adds >= 0 && !ONCE.test(code)) add(adds, 3, "Adds credits, and nothing here seems to record the payment. If Stripe repeats the message, they may be added again");
+  const looked = lineOf(/checkout\.sessions\.retrieve\(/), gives = looked < 0 ? -1 : lines.findIndex((l, i) => i >= looked && (WRITES.test(l) || ADDS.test(l)));
+  if (gives >= 0 && verify < 0 && !ONCE.test(code)) add(gives, 3, "Hands over the purchase when the buyer comes back from paying. A refresh may give it twice, and a buyer who closes the tab may get nothing");
   const json = lineOf(/app\.use\(\s*(?:express|bodyParser)\.json\(\s*\)\s*\)/), raw = lineOf(/webhook.*(?:express|bodyParser)\.raw\(/i);
   if (json >= 0 && raw > json) add(json, 1, "Reads every request as JSON before the Stripe route, so real messages fail the signature check");
 
@@ -83,6 +90,7 @@ function main(dir) {
   for (const k of history.keys ?? []) console.log(`FIX    ${k}: cancel this key today. Deleting the file doesn't remove it.`);
   for (const f of found) console.log(`LOOK   ${f.file}:${f.line}  ${f.text} (see ${f.rule === 5 ? "\"Who can call it\"" : `mistake ${f.rule}`})`);
   if (history.skipped) console.log(`SKIP   ${history.skipped}`);
+  if (!files.length) { console.log("\nI found no JavaScript or TypeScript here, so I haven't checked any payment code."); return 1; }
   const n = found.length + (history.keys?.length ?? 0);
   console.log(`\n${files.length} files read, ${n} thing${n === 1 ? "" : "s"} to look at.${n ? "" : " That doesn't prove your payments are safe. It means these checks found nothing."}`);
   return n || history.skipped ? 1 : 0;

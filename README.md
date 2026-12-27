@@ -26,6 +26,8 @@ Stripe can send the same message more than once. Mine added credits each time.
 
 Check every route that can add credits for a payment. If two routes do it separately, each can add them once. Send both through the same step.
 
+The page people land on after paying is often one of them. If that page hands over what they bought, a refresh can hand it over again, and someone who closes the tab too early gets nothing. Let Stripe's message do it.
+
 ## 4. I mixed test keys and live keys
 
 My website had a test key and my server had a live one. Payments failed, and Stripe's error didn't point me to the cause.
@@ -42,9 +44,13 @@ Check and pay in a single database transaction. Take the user from their sign-in
 
 ## Check your own project
 
+Open a terminal in your project's folder and run this. You need [Node](https://nodejs.org) and Git.
+
 ```
-node check.js path/to/your/project
+npx github:Moranetz/poseprompter-stripe-teardown .
 ```
+
+If you've downloaded this repository, `node check.js path/to/your/project` does the same.
 
 It reads JavaScript and TypeScript, mainly Express and Next.js. It lists lines worth looking at and searches your Git history for leaked keys without printing them. It doesn't change anything or send anything anywhere.
 
