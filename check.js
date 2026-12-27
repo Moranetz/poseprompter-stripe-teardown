@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Looks for payment mistakes in a JavaScript or TypeScript project. Reads files only, and never prints a key.
-// Usage: node check.js path/to/your/project
+// Usage: node check.js path/to/your/project (or no path, for the folder you're in)
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs"), path = require("node:path");
 
@@ -72,31 +72,40 @@ function checkHistory(dir) {
 }
 
 function listFiles(dir) {
-  const out = [], skip = /^(node_modules|\.git|dist|build|\.next|coverage|vendor|DerivedData)$/;
+  const out = [], other = [], skip = /^(node_modules|\.git|dist|build|\.next|coverage|vendor|DerivedData)$/;
   (function walk(d) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       if (skip.test(e.name)) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && /\.[cm]?[jt]sx?$/.test(e.name) && !/\.(test|spec|min|d)\./.test(e.name)) out.push(p);
+      else if (e.isFile() && /\.(py|rb|php|go|java|kt|cs|rs|ex|exs)$/.test(e.name) && /stripe/i.test(fs.readFileSync(p, "utf8"))) other.push(p);
     }
   })(dir);
-  return out;
+  return { files: out, other };
 }
 
 function main(dir) {
-  const files = listFiles(dir), found = files.flatMap((f) => checkFile(path.relative(dir, f), fs.readFileSync(f, "utf8")));
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) { console.error(`There's no folder at ${dir}`); return 2; }
+  const { files, other } = listFiles(dir), found = [];
+  let payments = false;
+  for (const f of files) {
+    const code = fs.readFileSync(f, "utf8");
+    payments ||= /stripe/i.test(code);
+    found.push(...checkFile(path.relative(dir, f), code));
+  }
   const history = checkHistory(dir);
   for (const k of history.keys ?? []) console.log(`FIX    ${k}: cancel this key today. Deleting the file doesn't remove it.`);
   for (const f of found) console.log(`LOOK   ${f.file}:${f.line}  ${f.text} (see ${f.rule === 5 ? "\"Who can call it\"" : `mistake ${f.rule}`})`);
   if (history.skipped) console.log(`SKIP   ${history.skipped}`);
+  if (other.length) console.log(`SKIP   Stripe also appears in ${other.slice(0, 3).map((f) => path.relative(dir, f)).join(", ")}${other.length > 3 ? ` and ${other.length - 3} more` : ""}. I only read JavaScript and TypeScript, so check those yourself`);
   if (!files.length) { console.log("\nI found no JavaScript or TypeScript here, so I haven't checked any payment code."); return 1; }
+  if (!payments && !found.length && !history.keys?.length) { console.log(`\n${files.length} file${files.length === 1 ? "" : "s"} read, and none of them mention Stripe. I haven't checked any payment code.`); return 1; }
   const n = found.length + (history.keys?.length ?? 0);
-  console.log(`\n${files.length} files read, ${n} thing${n === 1 ? "" : "s"} to look at.${n ? "" : " That doesn't prove your payments are safe. It means these checks found nothing."}`);
-  return n || history.skipped ? 1 : 0;
+  console.log(`\n${files.length} file${files.length === 1 ? "" : "s"} read, ${n} thing${n === 1 ? "" : "s"} to look at.${n ? "" : " That doesn't prove your payments are safe. It means these checks found nothing."}`);
+  return n || history.skipped || other.length ? 1 : 0;
 }
 module.exports = { checkFile, checkHistory };
 if (require.main === module) {
-  if (!process.argv[2]) { console.error("Usage: node check.js path/to/your/project"); process.exit(2); }
-  process.exit(main(path.resolve(process.argv[2])));
+  process.exit(main(path.resolve(process.argv[2] ?? ".")));
 }

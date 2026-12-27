@@ -52,7 +52,7 @@ npx github:Moranetz/poseprompter-stripe-teardown .
 
 If you've downloaded this repository, `node check.js path/to/your/project` does the same.
 
-It reads JavaScript and TypeScript, mainly Express and Next.js. It lists lines worth looking at and searches your Git history for leaked keys without printing them. It doesn't change anything or send anything anywhere.
+It reads JavaScript and TypeScript, mainly Express and Next.js. If your payment code is in Python, Ruby, PHP or another language, it tells you which files it couldn't check. It lists lines worth looking at and searches your Git history for leaked keys without printing them. It doesn't change anything or send anything anywhere.
 
 It can't see everything. It won't notice the ten-at-once problem, for example. It only asks you to look at routes that give out credits. If it finds nothing, you still need to try the attacks above.
 

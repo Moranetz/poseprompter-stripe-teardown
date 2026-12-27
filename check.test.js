@@ -53,3 +53,27 @@ test("a project with nothing to read doesn't pass", () => {
   assert.equal(run.status, 1);
   assert.match(run.stdout, /haven't checked/);
 });
+
+function runOn(files) {
+  const fs = require("node:fs"), path = require("node:path");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pay-"));
+  for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), text);
+  const run = require("node:child_process").spawnSync(process.execPath, [__dirname + "/check.js", dir], { encoding: "utf8" });
+  fs.rmSync(dir, { recursive: true });
+  return run;
+}
+test("payment code in another language is named, not passed over", () => {
+  const run = runOn({ "page.js": "loadStripe(key);", "app.py": "import stripe" });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /Stripe also appears in app\.py/);
+});
+test("a project without Stripe doesn't pass", () => {
+  const run = runOn({ "index.js": "console.log(1);" });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /none of them mention Stripe/);
+});
+test("a folder that isn't there gets a plain answer", () => {
+  const run = require("node:child_process").spawnSync(process.execPath, [__dirname + "/check.js", "/no/such/folder"], { encoding: "utf8" });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /no folder at/);
+});
