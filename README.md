@@ -1,8 +1,10 @@
 # Before you charge anyone
 
-I built PosePrompter, an app that makes AI images and charges for them with credits. I wired up the payments myself and got a lot wrong. If you're adding Stripe to your first product, check for these before you take anyone's money.
+A sale, to the software recording it, is only a message saying a sale happened.
 
-`check.js` looks for them in your code. The code I'd start with today is in [`payments.js`](payments.js). It's cleaned up from what I learned and isn't a copy of the app.
+I added Stripe to PosePrompter, my app that sells AI pictures for credits, and trusted those messages too much. The first version didn't check who sent them. It also added credits again whenever Stripe repeated itself, which Stripe says it may do. Buyers had the opposite problem: their screen said "paid" before the server had added anything, so refreshing made it look as if the money had vanished.
+
+This is for founders charging for the first time. It has the mistakes, the code I'd start with now ([`payments.js`](payments.js)), and a script, `check.js`, that looks for the same problems in your project. A clean result from the script only means its checks found nothing. You still have to try to break it yourself.
 
 ## 1. I didn't check who was sending the "paid" message
 
