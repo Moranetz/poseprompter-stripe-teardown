@@ -16,7 +16,7 @@ const SIGNED_IN = /authenticat|requireAuth|requireUser|isAuth|withAuth|authMiddl
 const PAID = /['"`](?:payment_intent\.succeeded|checkout\.session\.completed|invoice\.paid|invoice\.payment_succeeded)['"`]/;
 const VERIFIES = /constructEvent|events\.retrieve\(|verif\w*(?:stripe|webhook|signature)|(?:stripe|webhook|signature)\w*verif/i;
 const READS_BODY = /\b(?:req|request)\b[\w\s!?)]*\.\s*(?:body|rawBody|json\(|text\()/;
-const ADDS = /\bincrement\s*[:(]|\+=\s*\w*(?:credit|amount|token)|\b\w*(?:credit|balance|token)s?\s*[:=][^=>\n]*\w\s*\+\s*\w|\badd\w*(?:Credit|Token|Balance)s?\(/i;
+const ADDS = /\bincrement\s*[:(]|\$inc\b[^}]*\b\w*(?:credit|balance|token)|\b\w*(?:credit|balance|token)s?\s*\+=|\+=\s*\w*(?:credit|amount|token)|\b\w*(?:credit|balance|token)s?\s*[:=][^=>\n]*\w\s*\+\s*\w|\badd\w*(?:Credit|Token|Balance)s?\(/i;
 const WRITES = /\.(?:update|updateOne|updateMany|set|insert|insertOne|upsert)\(|\bUPDATE\s+\w+\s+SET\b/;
 const ONCE = /transaction|on\s*conflict|onConflict|already|processed|duplicate|fulfilled|P2002|23505|event\.id\b|unique/i;
 const uncomment = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|\s)\/\/.*$/gm, "$1");
@@ -50,6 +50,22 @@ function checkFile(name, source) {
   if (gives >= 0 && verify < 0 && !ONCE.test(code)) add(gives, 3, "Hands over the purchase when the buyer comes back from paying. A refresh may give it twice, and a buyer who closes the tab may get nothing");
   const json = lineOf(/app\.use\(\s*(?:express|bodyParser)\.json\(\s*\)\s*\)/), raw = lineOf(/webhook.*(?:express|bodyParser)\.raw\(/i);
   if (json >= 0 && raw > json) add(json, 1, "Reads every request as JSON before the Stripe route, so real messages fail the signature check");
+
+  // A price read off the request, then handed to Stripe under its own name by the same route.
+  lines.forEach((_, i) => {
+    const from = lines.slice(i, i + 8).join("\n").match(/^[^\n]*\{([^{}]*)\}\s*=\s*(?:req\.body|request\.body|await\s+(?:req|request)\.json\(\))/);
+    const names = (from?.[1].split(",") ?? []).map((n) => n.split(":").pop().split("=")[0].trim()).filter((n) => /^(?:amount|price|unit_?amount|total)$/i.test(n));
+    if (!names.length) return;
+    const after = lines.slice(i + 1, i + 80), end = after.findIndex((l) => ROUTE.test(l));
+    const route = lines.slice(i, i + 1 + (end < 0 ? after.length : end));
+    const start = route.findIndex((l) => /(?:paymentIntents|sessions|prices)\.create\(/.test(l));
+    if (start < 0) return;
+    // Comparing it with the server's own price first is fine.
+    if (route.slice(0, start).some((l) => new RegExp(`\\b(?:${names.join("|")})\\s*!==?\\s*[a-z_]\\w*[.\\[(]`, "i").test(l))) return;
+    const passed = new RegExp(`\\b(?:unit_amount|amount)\\s*:\\s*[^,}]*\\b(?:${names.join("|")})\\b${names.some((n) => /^(?:unit_)?amount$/.test(n)) ? "|[{,]\\s*(?:unit_)?amount\\s*[,}]|^\\s*(?:unit_)?amount\\s*,\\s*$" : ""}`);
+    const at = route.findIndex((l, k) => k >= start && k < start + 15 && passed.test(l));
+    if (at >= 0) add(i + at, 5, "The buyer's browser sets the price");
+  });
 
   lines.forEach((l, i) => {
     if (/idempotency_?key/i.test(l) && /Date\.now|Math\.random|randomUUID|uuid|nanoid/i.test(l)) add(i, 3, "The repeat-protection key changes every time, so a double-click can start two payments");

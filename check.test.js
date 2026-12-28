@@ -96,3 +96,19 @@ test("verified routes and other companies' messages are left alone", () => {
   assert.deepEqual(rules(`${top}app.post("/webhook/github", (req, res) => { build(req.body.ref); });`), []);
   assert.deepEqual(rules(`app.post("/webhooks/wave", (req, res) => { if (req.body.type === "invoice.paid") plan(); });`), []);
 });
+test("a price read off the request and passed on by name is caught", () => {
+  assert.deepEqual(rules(`const { amount } = req.body;\nstripe.paymentIntents.create({ amount, currency: "usd" });`), [5]);
+  assert.deepEqual(rules(`const { amount, userId } = await req.json();\nstripe.paymentIntents.create({\n  amount,\n  currency: "usd",\n});`), [5]);
+  assert.deepEqual(rules(`const { price } = req.body;\nstripe.prices.create({ unit_amount: Math.round(price * 100) });`), [5]);
+});
+test("a price looked up on the server passes", () => {
+  assert.deepEqual(rules(`const { packageId } = req.body;\nconst amount = PACKAGES[packageId].cents;\nstripe.paymentIntents.create({ amount, currency: "usd" });`), []);
+});
+test("a price checked against the server's own passes", () => {
+  assert.deepEqual(rules(`const { amount, pack } = req.body;\nif (amount !== PACKS[pack].price) return res.status(400).end();\nstripe.paymentIntents.create({ amount, currency: "usd" });`), []);
+});
+test("credits added with $inc or += are caught when nothing records the payment", () => {
+  const paid = `const e = stripe.webhooks.constructEvent(req.body, sig, secret);\nif (e.type === "payment_intent.succeeded") {\n`;
+  assert.deepEqual(rules(`${paid}await User.updateOne({ _id }, { $inc: { credits: 50 } });\n}`), [3]);
+  assert.deepEqual(rules(`${paid}user.credits += 50;\nawait user.save();\n}`), [3]);
+});

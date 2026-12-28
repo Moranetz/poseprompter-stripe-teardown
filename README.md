@@ -58,7 +58,9 @@ It can't see everything. It won't notice the ten-at-once problem, for example, a
 
 ## If I were starting over
 
-I'd use Stripe Checkout, the payment page Stripe hosts, until I'd shipped twice. I'd also run `stripe listen` from the first day. I didn't, and spent two days wondering why messages never reached my laptop.
+I'd use Stripe Checkout, the payment page Stripe hosts, until I'd shipped twice. `payments.js` is written for a payment form on your own page. To use it with Checkout, put `userId` and `packageId` in `payment_intent_data.metadata` when you create the session, or no credits are added. It also expects the total to equal the package price, so tax or a discount would stop the credits.
+
+I'd also run `stripe listen` from the first day. I didn't, and spent two days wondering why messages never reached my laptop.
 
 ## Try to break it
 
