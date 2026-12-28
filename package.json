@@ -3,8 +3,20 @@
   "version": "1.0.0",
   "private": true,
   "license": "MIT",
-  "bin": { "before-you-charge": "check.js" },
-  "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test" },
-  "devDependencies": { "stripe": "^14.25.0" }
+  "bin": {
+    "before-you-charge": "check.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "express": "^4.21.0",
+    "stripe": "^14.25.0"
+  },
+  "files": [
+    "check.js"
+  ]
 }

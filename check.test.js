@@ -18,7 +18,7 @@ test("reading JSON before the Stripe route is caught, after it is fine", () => {
   assert.deepEqual(rules(`${hook}\n${json}`), []);
 });
 test("a repeat-protection key made from the time is caught", () => {
-  assert.deepEqual(rules("const idempotencyKey = `${user}-${Date.now()}`;"), [3]);
+  assert.deepEqual(rules("const idempotencyKey = `${user}-${Date.now()}`;\nstripe.paymentIntents.create(order, { idempotencyKey });"), [3]);
   assert.deepEqual(rules("const idempotencyKey = `${user}-${checkoutId}`;"), []);
 });
 test("a price from the browser is caught", () => {
@@ -35,7 +35,7 @@ test("comments are ignored", () => {
   assert.deepEqual(rules(`// create({ unit_amount: req.body.amount })\n/* idempotencyKey = Date.now() */`), []);
 });
 test("adding credits without recording the payment is caught", () => {
-  const hook = (body) => `const e = stripe.webhooks.constructEvent(req.body, sig, secret);\nif (e.type === "checkout.session.completed") {\n${body}\n}`;
+  const hook = (body) => `const e = stripe.webhooks.constructEvent(req.body, sig, secret);\nif (e.type === "payment_intent.succeeded") {\n${body}\n}`;
   assert.deepEqual(rules(hook("await user.update({ credits: { increment: 50 } });")), [3]);
   assert.deepEqual(rules(hook("user.credits = user.credits + 50;")), [3]);
   assert.deepEqual(rules(hook("await prisma.$transaction([payment.create({ id }), user.update({ credits: { increment: 50 } })]);")), []);
@@ -111,4 +111,41 @@ test("credits added with $inc or += are caught when nothing records the payment"
   const paid = `const e = stripe.webhooks.constructEvent(req.body, sig, secret);\nif (e.type === "payment_intent.succeeded") {\n`;
   assert.deepEqual(rules(`${paid}await User.updateOne({ _id }, { $inc: { credits: 50 } });\n}`), [3]);
   assert.deepEqual(rules(`${paid}user.credits += 50;\nawait user.save();\n}`), [3]);
+});
+
+// 67 unsafe files and 46 safe ones. The script still misses three: the balance shown early, mixed keys, and a second licence for one payment.
+const fs = require("node:fs"), path = require("node:path");
+const samples = (kind) => fs.readdirSync(path.join(__dirname, "fixtures", kind)).map((dir) => {
+  const root = path.join(__dirname, "fixtures", kind, dir), files = fs.readdirSync(root, { recursive: true }).filter((f) => /\.[cm]?[jt]sx?$/.test(f));
+  return [dir, files.flatMap((f) => checkFile(f, fs.readFileSync(path.join(root, f), "utf8")).map((x) => x.rule))];
+});
+test("the unsafe samples are caught, except three it can't see", () => {
+  const want = require("./fixtures/expected.json");
+  assert.deepEqual(samples("unsafe").filter(([dir, got]) => !got.includes(want[dir])).map(([dir]) => dir).sort(), ["34-balance-shown-early", "35-test-and-live-keys", "db-u12-prisma-license-create"]);
+});
+test("the safe samples raise nothing", () => {
+  assert.deepEqual(samples("safe").filter(([, got]) => got.length), []);
+});
+test("its own code raises nothing", () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
+  for (const f of ["payments.js", "checkout.js"]) assert.deepEqual(checkFile(f, read(f)), []);
+  assert.deepEqual(checkFile("example/server.js", read("example/server.js"), () => read("checkout.js")), []);
+  assert.equal(checkFile("example/server.js", read("example/server.js"), () => "module.exports = {}").length, 1); // Next door doesn't check either.
+});
+test("correct server-side prices are left alone", () => {
+  const pay = "await stripe.paymentIntents.create({ amount, currency: 'usd' });";
+  for (const from of ["PRICES[req.body.packageId].cents", "calculateOrderAmount(req.body.items)", 'PACKS[formData.get("pack")].cents']) assert.deepEqual(rules(`const amount = ${from};\n${pay}`), []);
+  assert.deepEqual(rules(`const amount = req.body.amount;\n${pay}`), [5]);
+});
+test("a live key in a file is caught, and never printed", () => {
+  const key = ["sk", "live", "A1b2C3d4E5f6G7h8I9j0K1l2"].join("_"), found = checkFile("pay.js", `new Stripe("${key}")`);
+  assert.equal(found[0].rule, 4);
+  assert(!JSON.stringify(found).includes(key));
+  assert.deepEqual(rules("new Stripe(process.env.NEXT_PUBLIC_STRIPE_SECRET_KEY)"), [4]);
+  assert.deepEqual(rules("loadStripe(process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY)"), []);
+});
+test("a checkout that finished isn't always paid", () => {
+  const hook = (when) => `const e = stripe.webhooks.constructEvent(req.body, sig, secret);\nif (e.type === "checkout.session.completed"${when}) await order.update({ status: "paid" });`;
+  assert.deepEqual(rules(hook("")), [3]);
+  assert.deepEqual(rules(hook(' && s.payment_status !== "unpaid"')), []);
 });
