@@ -113,11 +113,14 @@ test("credits added with $inc or += are caught when nothing records the payment"
   assert.deepEqual(rules(`${paid}user.credits += 50;\nawait user.save();\n}`), [3]);
 });
 
-// 67 unsafe files and 46 safe ones. The script still misses three: the balance shown early, mixed keys, and a second licence for one payment.
+// 67 unsafe files and 53 safe ones. The script still misses three: the balance shown early, mixed keys, and a second licence for one payment.
 const fs = require("node:fs"), path = require("node:path");
 const samples = (kind) => fs.readdirSync(path.join(__dirname, "fixtures", kind)).map((dir) => {
   const root = path.join(__dirname, "fixtures", kind, dir), files = fs.readdirSync(root, { recursive: true }).filter((f) => /\.[cm]?[jt]sx?$/.test(f));
-  return [dir, files.flatMap((f) => checkFile(f, fs.readFileSync(path.join(root, f), "utf8")).map((x) => x.rule))];
+  return [dir, files.flatMap((f) => checkFile(f, fs.readFileSync(path.join(root, f), "utf8"), (spec) => {
+    const at = path.join(root, path.dirname(f), spec); // a sample can have a second file, as real projects do
+    return fs.existsSync(at) && fs.statSync(at).isFile() ? fs.readFileSync(at, "utf8") : "";
+  }).map((x) => x.rule))];
 });
 test("the unsafe samples are caught, except three it can't see", () => {
   const want = require("./fixtures/expected.json");

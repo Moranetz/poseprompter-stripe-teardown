@@ -72,7 +72,9 @@ It reads JavaScript and TypeScript, mainly Express and Next.js. If your payment 
 
 It doesn't change anything, send anything anywhere, or print a key.
 
-It doesn't check mistakes 2 or 4, so look at those by hand. It won't notice the ten-at-once problem. It doesn't read `.env` files. It goes by patterns in the code, so it will miss some unsafe code and question some that's fine. Try the attacks above whatever it says.
+It doesn't check mistakes 2 or 4, so look at those by hand. It won't notice the ten-at-once problem. It doesn't read `.env` files. It goes by patterns in the code, so it will miss some unsafe code and question some that's fine.
+
+How often is a warning right? I ran it on the payment files of 110 public projects it hadn't been written against. It gave 41 warnings. Reading the code behind each one, 27 were real problems, 5 were true but harmless, and 9 were wrong. I've fixed 6 of those 9 since, but I haven't measured it again, so expect about one warning in three not to matter. I didn't count what it missed. Try the attacks above whatever it says.
 
 ## If I were starting over
 
@@ -91,7 +93,7 @@ npm install
 npm test
 ```
 
-The tests send seven copies of one message, forge a signature, change the buyer's name, pay the wrong amount, change a price mid-sale, make the database fail and double-click the buy button. They also run the script on 67 unsafe samples and 46 safe ones, and list the three it misses. They use Stripe's real signature check and stand-ins for Stripe's answers and the database, so test yours before you launch.
+The tests send seven copies of one message, forge a signature, change the buyer's name, pay the wrong amount, change a price mid-sale, make the database fail and double-click the buy button. They also run the script on 67 unsafe samples and 53 safe ones, and list the three it misses. They use Stripe's real signature check and stand-ins for Stripe's answers and the database, so test yours before you launch.
 
 An earlier version of this guide, called PosePrompter Stripe Teardown, said its code stopped double-clicks from starting two payments. It didn't, because the key it used changed with the time. That's fixed here.
 

@@ -17,7 +17,7 @@ const routeRx = (code) => {
 };
 const MONEY = /refund|credit|reward|payment|charge|checkout|billing|(?<!un)subscri|payout|balance|purchase|stripe/i;
 const GIVES = /refund|reward|grant|bonus|add-?credit/i;
-const SIGNED_IN = /authenticat|requireAuth|requireUser|isAuth|with(?:Auth|Admin|User|Session)\b|requireAdmin|verify_?Token|authMiddleware|verifyIdToken|getUser\(|getServerSession|currentUser|\bauth\(\)|getSession\(|(?:read|get|require|current)\w*UserId\(\s*\)|getUserByCookie|validateUser|get\w*User\w*Middleware|\bprotect\b|require\w*(?:User|Session|SignIn|Login)\b|!==?\s*process\.env\.\w*(?:SECRET|KEY|TOKEN)/i;
+const SIGNED_IN = /\b(?:auth(?:User|Guard|Check|Required)|(?:user|check|ensure|verify|admin|jwt)Auth|isLoggedIn|loginRequired|protect(?:Route)?)\b|\bgetClaims\(|\bget(?:Api|Auth|Request|Server)Context\(|authenticat|requireAuth|requireUser|isAuth|with(?:Auth|Admin|User|Session)\b|requireAdmin|verify_?Token|authMiddleware|verifyIdToken|getUser\(|getServerSession|currentUser|\bauth\(\)|getSession\(|(?:read|get|require|current)\w*UserId\(\s*\)|getUserByCookie|validateUser|get\w*User\w*Middleware|\bprotect\b|require\w*(?:User|Session|SignIn|Login)\b|!==?\s*process\.env\.\w*(?:SECRET|KEY|TOKEN)/i;
 const PAID = /['"`](?:v1\.)?(?:payment_intent\.succeeded|checkout\.session\.completed|invoice\.paid|invoice\.payment_succeeded|charge\.succeeded)['"`]/;
 const VERIFIES = /constructEvent|parseEventNotification|events\.retrieve\(|verif\w*(?:stripe|webhook|signature)|(?:stripe|webhook|signature)\w*verif/i;
 const READS_BODY = /\b(?:req|request)\b[\w\s!?)]*\.\s*(?:body|rawBody|json\b|text\()|JSON\.parse\(\s*event\.body/;
@@ -39,13 +39,15 @@ const recordsPayment = (code) => {
 // A name like skipSignatureVerification is the opposite of a check.
 const checksSender = (code) => VERIFIES.test(code.replace(/\b(?:skip|disable|bypass|ignore|unverified)\w*/gi, ""));
 const BODY = String.raw`\(?\s*(?:(?:await\s+)?\w+\.parse(?:Async)?\(\s*)?\(?(?:await\s+)?(?:(?:c|ctx)\.)?(?:req|request)\.(?:body\b|json(?:<[^\n]*?>)?\(\))|JSON\.parse\(\s*(?:event|req|request)\.body`;
-// Makes a new value every time it runs. cart.uuid doesn't.
-const FRESH = /Date\.now\(|Math\.random\(|randomUUID\(|(?<!\.)\buuid(?:v\d)?\(|\bv4\(|nanoid\(/;
+// Makes a new value every time it runs. cart.uuid doesn't, and Math.floor(Date.now() / 60000) holds still for a minute.
+const FRESH = /(?<!Math\.floor\(\s*)Date\.now\(|Math\.random\(|randomUUID\(|(?<!\.)\buuid(?:v\d)?\(|\bv4\(|nanoid\(/;
 const PRICE = /^(?:(?:unit_?)?amount|price|total)(?:_?in)?_?(?:cents|usd|dollars)?$/i;
 const uncomment = (s) => s.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/(^|\s)\/\/.*$/gm, "$1");
 
 // near(path) returns the code of a file this one imports, or nothing if it can't be found.
 function checkFile(name, source, near = () => "") {
+  // A script that signs its own practice messages is sending them, not receiving them.
+  if (/generateTestHeaderString\(|\bt=[^'"`\n]*,v1=/.test(source) && !/constructEvent|express\(/.test(source)) return [];
   const code = uncomment(source), ROUTE = routeRx(code), lines = code.split("\n"), found = [];
   const add = (i, rule, text) => found.push({ file: name, line: i + 1, rule, text });
   const lineOf = (rx, from = 0) => lines.findIndex((l, i) => i >= from && rx.test(l));
@@ -74,9 +76,15 @@ function checkFile(name, source, near = () => "") {
   }
   // The message and its signature are passed on to a function from another file. That file has to do both jobs.
   const passes = !checksSender(code) && /stripe-signature/i.test(code) && /(?:from\s*|require\(\s*)['"`][.@~]/.test(code) && (hook >= 0 || paid >= 0);
-  const checkedThere = passes && [...code.matchAll(/(?:from\s*|require\(\s*)['"`]([.@~][^'"`]*)['"`]/g)].some((m) => checksSender(uncomment(near(m[1]))));
+  const imports = [...code.matchAll(/(?:from\s*|require\(\s*)['"`]([.@~][^'"`]*)['"`]/g)].map((m) => uncomment(near(m[1])));
+  const checkedThere = passes && imports.some(checksSender);
+  // app.post("/webhook", express.raw(...), handler): the reading and the checking both happen elsewhere.
+  const call = hook >= 0 && /\.(?:post|all)\(/.test(lines[hook]) ? lines.slice(hook, hook + 1 + Math.max(0, lines.slice(hook, hook + 6).findIndex((l) => /\)\s*;?\s*$/.test(l)))).join("\n") : "";
+  const handsOver = !passes && /\)\s*;?\s*$/.test(call) && !/\{\s*$/m.test(call) && !READS_BODY.test(call) && /(?:from\s*|require\(\s*)['"`][.@~]/.test(code);
+  const handledSafely = handsOver && imports.some((c) => checksSender(c));
+  if (handledSafely) hook = -1;
   if (passes && !checkedThere) add(Math.max(hook, 0) || lineOf(/stripe-signature/i), 1, "Passes Stripe's message to another file. Make sure that file checks the signature and records the payment");
-  else if (!passes && hook >= 0 && READS_BODY.test(code)) add(hook, 1, "Takes messages from Stripe without checking that Stripe sent them");
+  else if (!passes && hook >= 0 && READS_BODY.test(code)) add(hook, 1, handsOver ? "Passes Stripe's message to another file. Make sure that file checks the signature and records the payment" : "Takes messages from Stripe without checking that Stripe sent them");
   // Other billing companies send "invoice.paid" too, so that name alone needs Stripe in the file.
   else if (!passes && paid >= 0 && (/stripe/i.test(code) || !/invoice/.test(lines[paid])) && !checksSender(code) && (/\.[jt]sx$/.test(name) ? READS_BODY : /req(?:uest)?\b|JSON\.parse\(\s*event\.body/).test(code)) add(paid, 1, "Acts on a \"paid\" message without checking that Stripe sent it");
   if (verify >= 0) lines.slice(verify, verify + 20).forEach((l, i) => {
@@ -90,8 +98,8 @@ function checkFile(name, source, near = () => "") {
     if (at >= 0) add(at, 1, "Can accept a message with no signature. Make sure that can never happen on your live server");
   }
   // Bank payments finish the checkout first and can fail days later.
-  const adds = lineOf(ADDS), done = lineOf(/['"`]checkout\.session\.completed['"`]/);
-  if (done >= 0 && (adds >= 0 || lineOf(/\b(?:plan|paid|premium|status|subscri\w*|fulfil\w*)\b.*(?:true|['"`](?:paid|pro|active|complete))/i) >= 0) && !/payment_status|payment_intent\.succeeded|mode\s*[!:=]=*\s*['"`]subscription|subscriptions\.retrieve/.test(code)) add(done, 3, "Hands over the purchase when the checkout finishes, paid or not. Bank payments take days and can fail, so check payment_status first");
+  const adds = lineOf(ADDS), done = lines.findIndex((l) => /['"`]checkout\.session\.completed['"`]/.test(l) && !/^\s*['"`][\w.]+['"`]\s*,?\s*$/.test(l));
+  if (done >= 0 && (adds >= 0 || lineOf(/\b(?:plan|paid|premium|status|subscri\w*|fulfil\w*)\b.*(?:true|['"`](?:paid|pro|active|complete))/i) >= 0) && !/payment_status|payment_intent\.succeeded|mode\s*[!:=]=*\s*['"`]subscription|subscriptions\.retrieve/.test(code) && !imports.some((c) => /payment_status['"]?\]?\s*[!=]==?/.test(c))) add(done, 3, "Hands over the purchase when the checkout finishes, paid or not. Bank payments take days and can fail, so check payment_status first");
   if (!passes && (paid >= 0 || hook >= 0) && adds >= 0 && !recordsPayment(code)) add(adds, 3, "Adds credits, and nothing here seems to record the payment. If Stripe repeats the message, they may be added again");
   const looked = lineOf(/checkout\.sessions\.retrieve\(/), gives = looked < 0 ? -1 : lines.findIndex((l, i) => i >= looked && (WRITES.test(l) || ADDS.test(l) || (i < looked + 40 && MAKES.test(l))));
   if (gives >= 0 && verify < 0 && !recordsPayment(code)) add(gives, 3, "Hands over the purchase when the buyer comes back from paying. A refresh may give it twice, and a buyer who closes the tab may get nothing");
@@ -122,7 +130,8 @@ function checkFile(name, source, near = () => "") {
     const route = lines.slice(i, i + 1 + (end < 0 ? after.length : end));
     const start = route.findIndex((l) => /(?:paymentIntents|sessions|prices)\.create\(/.test(l));
     if (start < 0) return;
-    // Comparing it with the server's own price first is fine.
+    // Comparing it with the server's own price first is fine, and so is refusing any amount that isn't on a list.
+    if (route.slice(0, start).some((l) => new RegExp(`!\\s*\\w+\\[\\s*(?:${names.join("|")})\\s*\\]|!\\s*\\w+\\.(?:includes|has)\\(\\s*(?:${names.join("|")})\\s*\\)`).test(l))) return;
     if (route.slice(0, start).some((l) => new RegExp(`\\b(?:${names.join("|")})\\s*!==?\\s*[a-z_]\\w*[.\\[(]`, "i").test(l))) return;
     const passed = new RegExp(`\\b(?:unit_amount|amount)\\s*:\\s*[^,}]*\\b(?:${names.join("|")})\\b${names.some((n) => /^(?:unit_)?amount$/.test(n)) ? "|[{,]\\s*(?:unit_)?amount\\s*[,}]|^\\s*(?:unit_)?amount\\s*,\\s*$" : ""}`);
     const at = route.findIndex((l, k) => k >= start && k < start + 15 && passed.test(l));
@@ -131,7 +140,7 @@ function checkFile(name, source, near = () => "") {
 
   lines.forEach((l, i) => {
     if (/idempotency_?key/i.test(l) && FRESH.test(l) && /stripe|(?:paymentIntents|sessions|charges|refunds|transfers|subscriptions|payouts)\.create\(/i.test(lines.slice(Math.max(0, i - 12), i + 12).join("\n"))) add(i, 3, "The repeat-protection key is made fresh each time, so a double-click can start two payments. Use an ID made once, when the checkout opens");
-    if (/\b(?:unit_amount|amount)\s*:\s*(?:(?:Number|parseInt|parseFloat|Math\.\w+)\(\s*)*(?:req\.|request\.)?(?:body|query)\./.test(l) || /line_items\s*:\s*(?:(?:req|request)\??\.)?body\??\.\w+(?!.*\.map\()/.test(l) || /(?:charges|paymentIntents|sessions)\.create\(\s*(?:req|request)\.body\s*[,)]/.test(l)) add(i, 5, "The buyer's browser sets the price");
+    if ((/\b(?:unit_amount|amount)\s*:\s*(?:(?:Number|parseInt|parseFloat|Math\.\w+)\(\s*)*(?:req\.|request\.)?(?:body|query)\./.test(l) && /unit_amount|(?:paymentIntents|sessions|charges|prices)\.create\(/.test(lines.slice(Math.max(0, i - 25), i + 1).join("\n"))) || /line_items\s*:\s*(?:(?:req|request)\??\.)?body\??\.\w+(?!.*\.map\()/.test(l) || /(?:charges|paymentIntents|sessions)\.create\(\s*(?:req|request)\.body\s*[,)]/.test(l)) add(i, 5, "The buyer's browser sets the price");
   });
   // A cart that arrives with its own prices: items.map((item) => ... unit_amount: item.price).
   const carts = [...code.matchAll(new RegExp(String.raw`\{([^{}]*)\}\s*(?::[^=;]*)?=\s*(?:${BODY})`, "g"))].flatMap((m) => m[1].split(",").map((n) => n.split(":").pop().trim())).filter((n) => /^\w+$/.test(n));
@@ -144,7 +153,7 @@ function checkFile(name, source, near = () => "") {
   });
 
   for (const [, key] of code.matchAll(/idempotencyKey\s*:\s*(\w+)\s*[,}\n]/g)) {
-    const at = lineOf(new RegExp(`\\b(?:const|let)\\s+${key}\\s*=(?!.*(?:useRef|useState|useMemo)).*(?:Date\\.now\\(|Math\\.random\\(|randomUUID\\(|\\buuid(?:v\\d)?\\(|\\bv4\\(|nanoid\\()`));
+    const at = lineOf(new RegExp(`\\b(?:const|let)\\s+${key}\\s*=(?!.*(?:useRef|useState|useMemo)).*(?:(?<!Math\\.floor\\(\\s*)Date\\.now\\(|Math\\.random\\(|randomUUID\\(|\\buuid(?:v\\d)?\\(|\\bv4\\(|nanoid\\()`));
     if (at >= 0 && !/idempotency_?key/i.test(lines[at])) add(at, 3, "The repeat-protection key is made fresh each time, so a double-click can start two payments. Use an ID made once, when the checkout opens");
   }
 
@@ -175,9 +184,12 @@ function checkFile(name, source, near = () => "") {
   if (next && /POST|PUT|PATCH|DELETE|handler/.test(code)) starts.push([Math.max(0, lineOf(/POST|PUT|PATCH|DELETE|handler/)), "/" + path]);
   starts.forEach(([i, route], k) => {
     const body = lines.slice(i, next ? undefined : Math.min(starts[k + 1]?.[0] ?? lines.length, i + 150)).join("\n");
-    if (!(MONEY.test(route) || /refunds\.create|billingPortal/.test(body)) || /hook/i.test(route) || /constructEvent|\.raw\(/.test(body.split("\n").slice(0, next ? undefined : 4).join("\n")) || /constructEvent|parseEventNotification/.test(body)) return;
+    if (!(MONEY.test(route) || /refunds\.create|billingPortal/.test(body)) || /hook/i.test(route) || /webhook/i.test(lines[i]) || /constructEvent|\.raw\(/.test(body.split("\n").slice(0, next ? undefined : 4).join("\n")) || /constructEvent|parseEventNotification/.test(body)) return;
     const paysOnly = /(?:sessions|paymentIntents|charges)\.create\(/.test(body) && !/subscriptions\.|refunds?\.|customer_?id|user_?id|subscription_?id|payment_?method_?id|\bmetadata\s*:\s*metadata|\bmetadata\s*,|billingPortal/i.test(body);
-    if (paysOnly) return;
+    if (paysOnly || /\b501\b/.test(body) && !/stripe\.\w+|\bawait\b/i.test(body)) return;
+    const changes = WRITES.test(body) || MAKES.test(body) || body.split("\n").some((l) => ADDS.test(l)) || /\.save\(|refund/i.test(body);
+    if (/verif|status/i.test(route) && (!changes || /createHmac/.test(body))) return;
+    if (!next && /create[-_]?(?:stripe[-_]?)?(?:checkout|payment)[-_]?(?:session|intent)?$/i.test(route) && !/\{\s*$/.test(lines[i]) && !/user_?id|customer_?id/i.test(lines[i])) return;
     if (!SIGNED_IN.test(next ? code : body) && !guarded(i, route)) add(i, 5, `${route}: no sign-in check found`);
     else if (GIVES.test(route) && !/withAdmin|requireAdmin/.test(body)) add(i, 5, `${route}: signed-in users can call this. Can they give themselves money or credits?`);
   });
@@ -197,7 +209,7 @@ function checkFile(name, source, near = () => "") {
   source.split("\n").forEach((l, i) => {
     for (const [what, rx] of KEYS.slice(0, 2)) if (realKey(l.match(rx)?.[0])) add(i, 4, `${what} written in this file. Move it out, and cancel it if anyone else has seen the file`);
   });
-  return found;
+  return found.filter((f, i) => found.findIndex((g) => g.line === f.line && g.text === f.text) === i);
 }
 
 function checkHistory(dir) {
@@ -219,7 +231,7 @@ function checkHistory(dir) {
 }
 
 function listFiles(dir) {
-  const out = [], other = [], skip = /^(\..+|node_modules|__tests__|tests?|fixtures|dist|build|coverage|vendor|DerivedData)$/;
+  const out = [], other = [], skip = /^(\..+|node_modules|__tests__|__mocks__|e2e|cypress|playwright|tests?|fixtures|dist|build|coverage|vendor|DerivedData)$/;
   (function walk(d) {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
       if (skip.test(e.name)) continue;
@@ -235,17 +247,23 @@ function listFiles(dir) {
 function main(dir) {
   if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) { console.error(`There's no folder at ${dir}`); return 2; }
   const { files, other } = listFiles(dir), found = [];
-  let payments = false;
+  let payments = false, sales = 0, cards = 0;
   for (const f of files) {
     const code = fs.readFileSync(f, "utf8");
     payments ||= /stripe/i.test(code);
+    const live = uncomment(code);
+    sales += (live.match(/checkout\.sessions\.create\(/g) ?? []).length;
+    cards += (live.match(/payment_method_types\s*:\s*\[\s*['"`]card['"`]\s*,?\s*\]/g) ?? []).length;
     const near = (spec) => {
       const base = spec[0] === "." ? [path.resolve(path.dirname(f), spec)] : ["", "src"].map((d) => path.join(dir, d, spec.replace(/^[@~]\//, "")));
-      const at = base.flatMap((b) => ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", "/index.ts", "/index.js"].map((x) => b + x)).find((x) => files.includes(x));
+      // TypeScript often imports "./payment.js" when the file is payment.ts.
+      const at = base.flatMap((b) => [b, b.replace(/\.[cm]?js$/, "")]).flatMap((b) => ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", "/index.ts", "/index.js"].map((x) => b + x)).find((x) => files.includes(x));
       return at ? fs.readFileSync(at, "utf8") : "";
     };
     found.push(...checkFile(path.relative(dir, f), code, near));
   }
+  // If every checkout takes cards only, there are no slow bank payments to wait for.
+  if (sales && cards >= sales) found.splice(0, found.length, ...found.filter((f) => !/paid or not/.test(f.text)));
   const history = checkHistory(dir);
   for (const k of history.keys ?? []) console.log(`FIX    ${k}: cancel this key today. Deleting the file doesn't remove it.`);
   for (const f of found) console.log(`LOOK   ${f.file}:${f.line}  ${f.text} (see ${f.rule === 5 ? "\"Who can call it\"" : `mistake ${f.rule}`})`);
