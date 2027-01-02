@@ -213,7 +213,7 @@ function checkFile(name, source, near = () => "") {
 }
 
 function checkHistory(dir) {
-  const git = (...a) => spawnSync("git", ["-C", dir, ...a], { encoding: "utf8", maxBuffer: 2 ** 30 });
+  const git = (...a) => spawnSync("git", ["-C", dir, "-c", "core.quotePath=false", ...a], { encoding: "utf8", maxBuffer: 2 ** 30 });
   if (git("rev-parse", "--git-dir").status) return { skipped: "There's no Git history here, so I couldn't look for old keys" };
   if (git("rev-parse", "--is-shallow-repository").stdout.trim() === "true") return { skipped: "This copy only has recent history. Run git fetch --unshallow, then try again" };
   const log = git("log", "--all", "-p", "--no-color", "--format=commit %h", "--", ":(top)", ":(top,exclude,glob)**/*-lock.*", ":(top,exclude,glob)**/*.lock");
