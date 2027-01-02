@@ -230,26 +230,33 @@ function checkHistory(dir) {
   return { keys: [...seen].map(([what, c]) => `${what}, commit ${c}`) };
 }
 
+// A file this user can't open is reported, so it never counts as checked.
+const readOr = (p, closed) => { try { return fs.readFileSync(p, "utf8"); } catch { closed.push(p); return ""; } };
+
 function listFiles(dir) {
-  const out = [], other = [], skip = /^(\..+|node_modules|__tests__|__mocks__|e2e|cypress|playwright|tests?|fixtures|dist|build|coverage|vendor|DerivedData)$/;
+  const out = [], other = [], closed = [], skip = /^(\..+|node_modules|__tests__|__mocks__|e2e|cypress|playwright|tests?|fixtures|dist|build|coverage|vendor|DerivedData)$/;
   (function walk(d) {
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+    let entries = [];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { closed.push(d); }
+    for (const e of entries) {
       if (skip.test(e.name)) continue;
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
       else if (e.isFile() && /\.[cm]?[jt]sx?$/.test(e.name) && !/(?:\.(?:test|spec|min|d)|[-_]tests?)\./.test(e.name)) out.push(p);
-      else if (e.isFile() && /\.(py|rb|php|go|java|kt|cs|rs|ex|exs)$/.test(e.name) && /stripe/i.test(fs.readFileSync(p, "utf8"))) other.push(p);
+      else if (e.isFile() && /\.(py|rb|php|go|java|kt|cs|rs|ex|exs)$/.test(e.name) && /stripe/i.test(readOr(p, closed))) other.push(p);
     }
   })(dir);
-  return { files: out, other };
+  return { files: out, other, closed };
 }
 
 function main(dir) {
   if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) { console.error(`There's no folder at ${dir}`); return 2; }
-  const { files, other } = listFiles(dir), found = [];
+  const { files: listed, other, closed } = listFiles(dir), found = [];
+  const texts = new Map(listed.map((f) => [f, readOr(f, closed)]));
+  const files = listed.filter((f) => !closed.includes(f));
   let payments = false, sales = 0, cards = 0;
   for (const f of files) {
-    const code = fs.readFileSync(f, "utf8");
+    const code = texts.get(f);
     payments ||= /stripe/i.test(code);
     const live = uncomment(code);
     sales += (live.match(/checkout\.sessions\.create\(/g) ?? []).length;
@@ -258,7 +265,7 @@ function main(dir) {
       const base = spec[0] === "." ? [path.resolve(path.dirname(f), spec)] : ["", "src"].map((d) => path.join(dir, d, spec.replace(/^[@~]\//, "")));
       // TypeScript often imports "./payment.js" when the file is payment.ts.
       const at = base.flatMap((b) => [b, b.replace(/\.[cm]?js$/, "")]).flatMap((b) => ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", "/index.ts", "/index.js"].map((x) => b + x)).find((x) => files.includes(x));
-      return at ? fs.readFileSync(at, "utf8") : "";
+      return at ? texts.get(at) : "";
     };
     found.push(...checkFile(path.relative(dir, f), code, near));
   }
@@ -269,11 +276,12 @@ function main(dir) {
   for (const f of found) console.log(`LOOK   ${f.file}:${f.line}  ${f.text} (see ${f.rule === 5 ? "\"Who can call it\"" : `mistake ${f.rule}`})`);
   if (history.skipped) console.log(`SKIP   ${history.skipped}`);
   if (other.length) console.log(`SKIP   Stripe also appears in ${other.slice(0, 3).map((f) => path.relative(dir, f)).join(", ")}${other.length > 3 ? ` and ${other.length - 3} more` : ""}. I only read JavaScript and TypeScript, so check those yourself`);
+  if (closed.length) console.log(`SKIP   I couldn't open ${closed.slice(0, 3).map((f) => path.relative(dir, f) || ".").join(", ")}${closed.length > 3 ? ` and ${closed.length - 3} more` : ""}, so nothing in there was checked`);
   if (!files.length) { console.log("\nI found no JavaScript or TypeScript here, so I haven't checked any payment code."); return 1; }
   if (!payments && !found.length && !history.keys?.length) { console.log(`\n${files.length} file${files.length === 1 ? "" : "s"} read, and none of them mention Stripe. I haven't checked any payment code.`); return 1; }
   const n = found.length + (history.keys?.length ?? 0);
   console.log(`\n${files.length} file${files.length === 1 ? "" : "s"} read, ${n} thing${n === 1 ? "" : "s"} to look at.${n ? "" : " That doesn't prove your payments are safe. It means these checks found nothing."}`);
-  return n || history.skipped || other.length ? 1 : 0;
+  return n || history.skipped || other.length || closed.length ? 1 : 0;
 }
 module.exports = { checkFile, checkHistory };
 if (require.main === module) {

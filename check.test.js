@@ -46,6 +46,18 @@ test("a thank-you page that hands over the purchase is caught", () => {
   assert.deepEqual(rules(page("await db.user.update({ plan: 'pro' });"), "app/success/page.tsx"), [3]);
   assert.deepEqual(rules(page("return show(s.customer_email);"), "app/success/page.tsx"), []);
 });
+test("a file that can't be opened is reported, and the rest is still read", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  const fs = require("node:fs"), dir = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "closed-"));
+  fs.writeFileSync(dir + "/a.js", "const stripe = 1;");
+  fs.writeFileSync(dir + "/b.js", "const stripe = 1;", { mode: 0 });
+  fs.mkdirSync(dir + "/c", { mode: 0 });
+  const run = require("node:child_process").spawnSync(process.execPath, [__dirname + "/check.js", dir], { encoding: "utf8" });
+  fs.chmodSync(dir + "/c", 0o700);
+  fs.rmSync(dir, { recursive: true });
+  assert.equal(run.status, 1);
+  assert.match(run.stdout, /couldn't open (?=.*b\.js)(?=.*\bc\b)/);
+  assert.match(run.stdout, /1 file read/);
+});
 test("a project with nothing to read doesn't pass", () => {
   const dir = require("node:fs").mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "empty-"));
   const run = require("node:child_process").spawnSync(process.execPath, [__dirname + "/check.js", dir], { encoding: "utf8" });
